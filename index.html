@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Gastos">
+<title>Gastos</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icone.png">
+<style>
+:root{color-scheme:light dark;--fundo:#eef3f1;--caixa:#fff;--texto:#14302a;--suave:#5d736d;--linha:#cbd9d4;--cor:#0f6b57;--sobre:#fff;--mal:#b3362b}
+@media(prefers-color-scheme:dark){:root{--fundo:#0e1c19;--caixa:#172a26;--texto:#e5efec;--suave:#98ada7;--linha:#2c443e;--cor:#4cc2a4;--sobre:#08231c;--mal:#ff8a7d}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--fundo);color:var(--texto);font:16px -apple-system,system-ui,sans-serif;padding:calc(env(safe-area-inset-top) + 16px) 16px calc(env(safe-area-inset-bottom) + 24px)}
+main{max-width:480px;margin:auto}
+h1{font-size:24px;margin:8px 0 16px}
+h2{font-size:17px;margin:24px 0 8px;color:var(--suave)}
+.resumo{background:var(--caixa);border-radius:14px;padding:16px;display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.resumo b{display:block;font-size:19px;font-variant-numeric:tabular-nums}
+.resumo .saldo{grid-column:1/-1;border-top:1px solid var(--linha);padding-top:12px}
+.saldo b{font-size:34px}
+button,input{font:inherit;border-radius:10px;border:1px solid var(--linha);padding:13px;width:100%;background:var(--caixa);color:var(--texto)}
+button{margin-top:8px;text-align:left;cursor:pointer}
+button:disabled{opacity:.45}
+.principal{background:var(--cor);border-color:var(--cor);color:var(--sobre);text-align:center;font-weight:600}
+label{display:block;margin-top:10px;color:var(--suave)}
+.item{display:flex;gap:8px;align-items:center;border-bottom:1px solid var(--linha);padding:4px 0}
+.item span{flex:1}
+.item button{width:auto;margin:0;padding:8px 12px}
+.apagar{color:var(--mal)}
+</style>
+</head>
+<body>
+<main id="tela"></main>
+<script>
+// ---------- DADOS (IndexedDB, fica só no aparelho) ----------
+let banco;
+function abrir(){return new Promise((ok,erro)=>{const p=indexedDB.open('gastos',1);
+  p.onupgradeneeded=()=>p.result.createObjectStore('cadastros',{keyPath:'id',autoIncrement:true});
+  p.onsuccess=()=>{banco=p.result;ok()};p.onerror=()=>erro(p.error)})}
+function operar(modo,acao){return new Promise((ok,erro)=>{const t=banco.transaction('cadastros',modo);
+  const p=acao(t.objectStore('cadastros'));t.oncomplete=()=>ok(p.result);t.onerror=t.onabort=()=>erro(t.error)})}
+
+// ---------- REGRAS ----------
+const TIPOS={
+  catReceita:{titulo:'Categorias de receita'},
+  catGasto:{titulo:'Categorias de gasto'},
+  conta:{titulo:'Contas bancárias',campos:[['saldo','Saldo inicial (R$)','decimal']]},
+  cartao:{titulo:'Cartões de crédito',campos:[['fechamento','Dia de fechamento','numeric'],['vencimento','Dia de vencimento','numeric']]},
+  pessoa:{titulo:'Pessoas (destino e origem)'}};
+function validar(campo,texto){
+  if(campo==='saldo'){let s=texto.trim().replace(/[R$\s]/g,'');if(s.includes(','))s=s.replace(/\./g,'').replace(',','.');
+    const n=Number(s||0);return Number.isFinite(n)?Math.round(n*100):null} // em centavos
+  const d=Number(texto);return Number.isInteger(d)&&d>=1&&d<=31?d:null}
+const reais=c=>(c/100).toLocaleString('pt-BR',{style:'currency',currency:'BRL'});
+
+// ---------- TELAS ----------
+const tela=document.getElementById('tela');
+function el(tag,texto,classe,clique){const e=document.createElement(tag);if(texto)e.textContent=texto;
+  if(classe)e.className=classe;if(clique)e.onclick=clique;return e}
+function mostrar(...itens){tela.replaceChildren(...itens);scrollTo(0,0)}
+
+function inicio(){
+  const resumo=el('div','','resumo');
+  for(const [nome,classe] of [['Receitas'],['Débitos'],['Saldo do mês','saldo']]){
+    const d=el('div',nome,classe);d.append(el('b',reais(0)));resumo.append(d)}
+  const mes=new Date().toLocaleDateString('pt-BR',{month:'long',year:'numeric'});
+  const breve=['Lançar gasto','Lançar receita','Gastos fixos e assinaturas','Extrato','Backup'].map(n=>{
+    const b=el('button',n+' (em breve)');b.disabled=true;return b});
+  mostrar(el('h1','Controle de gastos'),el('h2',mes),resumo,el('h2','Lançamentos'),...breve,
+    el('h2','Cadastros'),...Object.keys(TIPOS).map(t=>el('button',TIPOS[t].titulo,'',()=>lista(t))))}
+
+async function lista(tipo,editando){
+  const {titulo,campos=[]}=TIPOS[tipo];
+  const itens=(await operar('readonly',s=>s.getAll())).filter(i=>i.tipo===tipo);
+  const entradas={};
+  const form=el('div');
+  for(const [c,rotulo,teclado] of [['nome','Nome'],...campos]){
+    const l=el('label',rotulo),i=el('input');if(teclado)i.inputMode=teclado;
+    if(c==='saldo')i.inputMode='text'; // permite o sinal de menos
+    if(editando)i.value=c==='saldo'?(editando.saldo/100).toFixed(2).replace('.',','):editando[c];
+    l.append(i);form.append(l);entradas[c]=i}
+  form.append(el('button',editando?'Salvar alteração':'Adicionar','principal',async()=>{
+    const novo={tipo,nome:entradas.nome.value.trim()};
+    if(!novo.nome)return alert('Preencha o nome.');
+    for(const [c,rotulo] of campos){novo[c]=validar(c,entradas[c].value);
+      if(novo[c]===null)return alert('Confira o campo: '+rotulo)}
+    if(editando)novo.id=editando.id;
+    try{await operar('readwrite',s=>s.put(novo));lista(tipo)}catch(e){alert('Não foi possível salvar.')}}));
+  const linhas=itens.map(i=>{const d=el('div','','item');
+    let info=i.nome;
+    if(tipo==='conta')info+=', '+reais(i.saldo);
+    if(tipo==='cartao')info+=`, fecha dia ${i.fechamento}, vence dia ${i.vencimento}`;
+    d.append(el('span',info),el('button','Editar','',()=>lista(tipo,i)),el('button','Excluir','apagar',async()=>{
+      if(confirm(`Excluir "${i.nome}"?`)){await operar('readwrite',s=>s.delete(i.id));lista(tipo)}}));
+    return d});
+  mostrar(el('button','Voltar','',inicio),el('h1',titulo),form,el('h2','Cadastrados'),
+    ...(linhas.length?linhas:[el('p','Nada cadastrado ainda. Preencha acima e toque em Adicionar.')]))}
+
+abrir().then(inicio).catch(()=>mostrar(el('p','Não foi possível abrir os dados. Saia da navegação privada e tente de novo.')));
+if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js');
+navigator.storage?.persist?.();
+</script>
+</body>
+</html>
