@@ -20,7 +20,7 @@ h2{font-size:17px;margin:24px 0 8px;color:var(--suave)}
 .resumo b{display:block;font-size:19px;font-variant-numeric:tabular-nums}
 .resumo .saldo{grid-column:1/-1;border-top:1px solid var(--linha);padding-top:12px}
 .saldo b{font-size:34px}
-button,input{font:inherit;border-radius:10px;border:1px solid var(--linha);padding:13px;width:100%;background:var(--caixa);color:var(--texto)}
+button,input,select{font:inherit;border-radius:10px;border:1px solid var(--linha);padding:13px;width:100%;background:var(--caixa);color:var(--texto)}
 button{margin-top:8px;text-align:left;cursor:pointer}
 button:disabled{opacity:.45}
 .principal{background:var(--cor);border-color:var(--cor);color:var(--sobre);text-align:center;font-weight:600}
@@ -28,6 +28,7 @@ label{display:block;margin-top:10px;color:var(--suave)}
 .item{display:flex;gap:8px;align-items:center;border-bottom:1px solid var(--linha);padding:4px 0}
 .item span{flex:1}
 .item button{width:auto;margin:0;padding:8px 12px}
+.mes{display:flex;gap:8px;align-items:center;margin-bottom:8px}.mes h2{flex:1;margin:0;text-align:center}.mes button{width:52px;margin:0;text-align:center}
 .apagar{color:var(--mal)}
 </style>
 </head>
@@ -61,19 +62,79 @@ function el(tag,texto,classe,clique){const e=document.createElement(tag);if(text
   if(classe)e.className=classe;if(clique)e.onclick=clique;return e}
 function mostrar(...itens){tela.replaceChildren(...itens);scrollTo(0,0)}
 
-function inicio(){
+const todos=()=>operar('readonly',s=>s.getAll());
+const doisDig=n=>String(n).padStart(2,'0');
+function hoje(){const d=new Date();return `${d.getFullYear()}-${doisDig(d.getMonth()+1)}-${doisDig(d.getDate())}`}
+const dataBR=d=>d.split('-').reverse().join('/');
+let mesAtual=hoje().slice(0,7);
+function seletorMes(redesenhar){
+  const [a,m]=mesAtual.split('-').map(Number);
+  const mudar=n=>()=>{const d=new Date(a,m-1+n,1);mesAtual=`${d.getFullYear()}-${doisDig(d.getMonth()+1)}`;redesenhar()};
+  const barra=el('div','','mes');
+  barra.append(el('button','‹','',mudar(-1)),el('h2',new Date(a,m-1,1).toLocaleDateString('pt-BR',{month:'long',year:'numeric'})),el('button','›','',mudar(1)));
+  return barra}
+const doMes=itens=>itens.filter(i=>i.tipo==='lanc'&&i.data.startsWith(mesAtual));
+const soma=(itens,n)=>itens.filter(i=>i.natureza===n).reduce((t,i)=>t+i.valor,0);
+// saldo da conta: inicial + receitas - gastos até hoje
+const saldoConta=(c,itens)=>{const l=itens.filter(i=>i.tipo==='lanc'&&i.conta===c.id&&i.data<=hoje());
+  return c.saldo+soma(l,'receita')-soma(l,'gasto')};
+
+async function inicio(){
+  const l=doMes(await todos()),r=soma(l,'receita'),g=soma(l,'gasto');
   const resumo=el('div','','resumo');
-  for(const [nome,classe] of [['Receitas'],['Débitos'],['Saldo do mês','saldo']]){
-    const d=el('div',nome,classe);d.append(el('b',reais(0)));resumo.append(d)}
-  const mes=new Date().toLocaleDateString('pt-BR',{month:'long',year:'numeric'});
-  const breve=['Lançar gasto','Lançar receita','Gastos fixos e assinaturas','Extrato','Backup'].map(n=>{
-    const b=el('button',n+' (em breve)');b.disabled=true;return b});
-  mostrar(el('h1','Controle de gastos'),el('h2',mes),resumo,el('h2','Lançamentos'),...breve,
+  for(const [nome,valor,classe] of [['Receitas',r],['Débitos',g],['Saldo do mês',r-g,'saldo']]){
+    const d=el('div',nome,classe);d.append(el('b',reais(valor)));resumo.append(d)}
+  const breve=['Gastos fixos e assinaturas','Backup'].map(n=>{const b=el('button',n+' (em breve)');b.disabled=true;return b});
+  mostrar(el('h1','Controle de gastos'),seletorMes(inicio),resumo,el('h2','Lançamentos'),
+    el('button','Lançar gasto','principal',()=>lancar('gasto')),el('button','Lançar receita','principal',()=>lancar('receita')),
+    el('button','Extrato','',()=>extrato()),...breve,
     el('h2','Cadastros'),...Object.keys(TIPOS).map(t=>el('button',TIPOS[t].titulo,'',()=>lista(t))))}
+
+async function lancar(natureza,antigo,voltar=inicio){
+  const itens=await todos(),gasto=natureza==='gasto';
+  const de=t=>itens.filter(i=>i.tipo===t);
+  const categorias=de(gasto?'catGasto':'catReceita'),contas=de('conta');
+  const titulo=(antigo?'Editar ':'Lançar ')+natureza;
+  const topo=[el('button','Voltar','',()=>voltar()),el('h1',titulo)];
+  if(!categorias.length||!contas.length)return mostrar(...topo,
+    el('p',`Antes, cadastre uma categoria de ${natureza} e uma conta bancária na tela inicial.`));
+  const campo=(rotulo,controle)=>{const l=el('label',rotulo);l.append(controle);return l};
+  const escolha=(opcoes,valor,vazio)=>{const s=el('select');s.append(new Option(vazio,''),...opcoes.map(o=>new Option(o.nome,o.id)));s.value=valor??'';return s};
+  const data=el('input');data.type='date';data.value=antigo?.data??hoje();
+  const valor=el('input');valor.inputMode='decimal';valor.placeholder='0,00';
+  if(antigo)valor.value=(antigo.valor/100).toFixed(2).replace('.',',');
+  const cat=escolha(categorias,antigo?.categoria,'Escolha');
+  const conta=escolha(contas,antigo?.conta,'Escolha');
+  const pessoa=escolha(de('pessoa'),antigo?.pessoa,'Nenhuma');
+  const salvar=el('button','Salvar '+natureza,'principal',async()=>{
+    const v=validar('saldo',valor.value);
+    if(!data.value||!v||v<0||!cat.value||!conta.value)return alert('Preencha data, valor maior que zero, categoria e conta.');
+    const novo={tipo:'lanc',natureza,data:data.value,valor:v,categoria:+cat.value,conta:+conta.value,pessoa:pessoa.value?+pessoa.value:null};
+    if(antigo)novo.id=antigo.id;
+    salvar.disabled=true; // evita lançar duas vezes
+    try{await operar('readwrite',s=>s.put(novo));mesAtual=novo.data.slice(0,7);voltar()}
+    catch(e){salvar.disabled=false;alert('Não foi possível salvar.')}});
+  mostrar(...topo,campo('Data',data),campo('Valor (R$)',valor),campo('Categoria',cat),
+    campo(gasto?'Conta (Pix ou débito)':'Conta que recebeu',conta),campo(gasto?'Pessoa destino':'Origem',pessoa),salvar)}
+
+async function extrato(filtro=''){
+  const itens=await todos(),nome=id=>itens.find(i=>i.id===id)?.nome;
+  const s=el('select');s.append(new Option('Tudo',''),new Option('Só gastos','gasto'),new Option('Só receitas','receita'));
+  s.value=filtro;s.onchange=()=>extrato(s.value);
+  const linhas=doMes(itens).filter(i=>!filtro||i.natureza===filtro).sort((a,b)=>b.data.localeCompare(a.data)||b.id-a.id).map(i=>{
+    const d=el('div','','item');
+    const info=el('span',`${dataBR(i.data)}, ${nome(i.categoria)}`);
+    info.append(el('br'),el('b',(i.natureza==='gasto'?'- ':'+ ')+reais(i.valor)),el('br'),
+      el('small',[nome(i.conta),nome(i.pessoa)].filter(Boolean).join(', ')));
+    d.append(info,el('button','Editar','',()=>lancar(i.natureza,i,()=>extrato(filtro))),el('button','Excluir','apagar',async()=>{
+      if(confirm('Excluir este lançamento?')){await operar('readwrite',o=>o.delete(i.id));extrato(filtro)}}));
+    return d});
+  mostrar(el('button','Voltar','',inicio),el('h1','Extrato'),seletorMes(()=>extrato(filtro)),s,
+    ...(linhas.length?linhas:[el('p','Nenhum lançamento neste mês.')]))}
 
 async function lista(tipo,editando){
   const {titulo,campos=[]}=TIPOS[tipo];
-  const itens=(await operar('readonly',s=>s.getAll())).filter(i=>i.tipo===tipo);
+  const tudo=await todos(),itens=tudo.filter(i=>i.tipo===tipo);
   const entradas={};
   const form=el('div');
   for(const [c,rotulo,teclado] of [['nome','Nome'],...campos]){
@@ -90,9 +151,10 @@ async function lista(tipo,editando){
     try{await operar('readwrite',s=>s.put(novo));lista(tipo)}catch(e){alert('Não foi possível salvar.')}}));
   const linhas=itens.map(i=>{const d=el('div','','item');
     let info=i.nome;
-    if(tipo==='conta')info+=', '+reais(i.saldo);
+    if(tipo==='conta')info+=', saldo atual '+reais(saldoConta(i,tudo));
     if(tipo==='cartao')info+=`, fecha dia ${i.fechamento}, vence dia ${i.vencimento}`;
     d.append(el('span',info),el('button','Editar','',()=>lista(tipo,i)),el('button','Excluir','apagar',async()=>{
+      if(tudo.some(l=>l.tipo==='lanc'&&[l.categoria,l.conta,l.pessoa].includes(i.id)))return alert('Este cadastro tem lançamentos e não pode ser excluído.');
       if(confirm(`Excluir "${i.nome}"?`)){await operar('readwrite',s=>s.delete(i.id));lista(tipo)}}));
     return d});
   mostrar(el('button','Voltar','',inicio),el('h1',titulo),form,el('h2','Cadastrados'),
