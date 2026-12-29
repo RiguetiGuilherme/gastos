@@ -48,13 +48,24 @@ const TIPOS={
   catReceita:{titulo:'Categorias de receita'},
   catGasto:{titulo:'Categorias de gasto'},
   conta:{titulo:'Contas bancárias',campos:[['saldo','Saldo inicial (R$)','decimal']]},
-  cartao:{titulo:'Cartões de crédito',campos:[['fechamento','Dia de fechamento','numeric'],['vencimento','Dia de vencimento','numeric']]},
+  cartao:{titulo:'Cartões de crédito',campos:[['conta','Conta bancária vinculada'],['fechamento','Dia de fechamento','numeric'],['vencimento','Dia de vencimento','numeric']]},
   pessoa:{titulo:'Pessoas (destino e origem)'}};
 function validar(campo,texto){
   if(campo==='saldo'){let s=texto.trim().replace(/[R$\s]/g,'');if(s.includes(','))s=s.replace(/\./g,'').replace(',','.');
     const n=Number(s||0);return Number.isFinite(n)?Math.round(n*100):null} // em centavos
   const d=Number(texto);return Number.isInteger(d)&&d>=1&&d<=31?d:null}
 const reais=c=>(c/100).toLocaleString('pt-BR',{style:'currency',currency:'BRL'});
+
+// compra no dia do fechamento ou depois vai para a fatura seguinte
+function vencimentos(compra,cartao,qtd){
+  const [a,m,d]=compra.split('-').map(Number);
+  const dia=(mes,n)=>new Date(a,mes,Math.min(n,new Date(a,mes+1,0).getDate()));
+  let fecha=m-1; if(d>=dia(fecha,cartao.fechamento).getDate())fecha++;
+  const primeiro=fecha+(cartao.vencimento>cartao.fechamento?0:1);
+  return Array.from({length:qtd},(_,i)=>{const v=dia(primeiro+i,cartao.vencimento);
+    return `${v.getFullYear()}-${String(v.getMonth()+1).padStart(2,'0')}-${String(v.getDate()).padStart(2,'0')}`})}
+// divide em centavos; a sobra vai para as primeiras parcelas
+const dividir=(total,qtd)=>Array.from({length:qtd},(_,i)=>Math.floor(total/qtd)+(i<total%qtd?1:0));
 
 // ---------- TELAS ----------
 const tela=document.getElementById('tela');
@@ -96,26 +107,58 @@ async function lancar(natureza,antigo,voltar=inicio){
   const categorias=de(gasto?'catGasto':'catReceita'),contas=de('conta');
   const titulo=(antigo?'Editar ':'Lançar ')+natureza;
   const topo=[el('button','Voltar','',()=>voltar()),el('h1',titulo)];
-  if(!categorias.length||!contas.length)return mostrar(...topo,
-    el('p',`Antes, cadastre uma categoria de ${natureza} e uma conta bancária na tela inicial.`));
+  if(!categorias.length||!contas.length||!de('pessoa').length)return mostrar(...topo,
+    el('p',`Antes, cadastre uma categoria de ${natureza} uma conta bancária e uma pessoa na tela inicial.`));
   const campo=(rotulo,controle)=>{const l=el('label',rotulo);l.append(controle);return l};
   const escolha=(opcoes,valor,vazio)=>{const s=el('select');s.append(new Option(vazio,''),...opcoes.map(o=>new Option(o.nome,o.id)));s.value=valor??'';return s};
-  const data=el('input');data.type='date';data.value=antigo?.data??hoje();
+  const data=el('input');data.type='date';data.value=antigo?.compra??antigo?.data??hoje();
   const valor=el('input');valor.inputMode='decimal';valor.placeholder='0,00';
-  if(antigo)valor.value=(antigo.valor/100).toFixed(2).replace('.',',');
+  if(antigo)valor.value=((antigo.total??antigo.valor)/100).toFixed(2).replace('.',',');
   const cat=escolha(categorias,antigo?.categoria,'Escolha');
   const conta=escolha(contas,antigo?.conta,'Escolha');
-  const pessoa=escolha(de('pessoa'),antigo?.pessoa,'Nenhuma');
+  const pessoa=escolha(de('pessoa'),antigo?.pessoa,'Escolha');
+  const opcoes=lista=>lista.map(([v,t])=>({id:v,nome:t}));
+  const forma=escolha(opcoes([['pix','Pix / Débito'],['cartao','Cartão de crédito']]),antigo?(antigo.cartao?'cartao':'pix'):'','Escolha');
+  const cartao=escolha(de('cartao'),antigo?.cartao,'Escolha');
+  const modo=escolha(opcoes([['vista','À vista'],['parcelado','Parcelado']]),antigo?.cartao?(antigo.parcelas>1?'parcelado':'vista'):'','Escolha');
+  const qtd=el('input');qtd.inputMode='numeric';if(antigo?.parcelas>1)qtd.value=antigo.parcelas;
+  const previa=el('p');
+  const blocos={conta:campo(gasto?'Conta':'Conta que recebeu',conta),cartao:campo('Cartão',cartao),modo:campo('Crédito',modo),qtd:campo('Quantidade de parcelas',qtd)};
+  const numParcelas=()=>modo.value==='vista'?1:Number(qtd.value);
+  const valido=n=>Number.isInteger(n)&&n>=(modo.value==='vista'?1:2)&&n<=48;
+  function atualizar(){
+    const credito=gasto&&forma.value==='cartao';
+    blocos.conta.hidden=gasto&&forma.value!=='pix';
+    blocos.cartao.hidden=blocos.modo.hidden=!credito;
+    blocos.qtd.hidden=!(credito&&modo.value==='parcelado');
+    previa.textContent='';
+    const c=de('cartao').find(x=>x.id===+cartao.value),v=validar('saldo',valor.value),n=numParcelas();
+    if(!credito||!c?.conta||!data.value||!(v>0)||!modo.value||!valido(n))return;
+    const partes=dividir(v,n),v1=vencimentos(data.value,c,1)[0];
+    previa.textContent=(n>1?`${n} parcelas: a primeira de ${reais(partes[0])}, a última de ${reais(partes[n-1])}. 1º vencimento: `:'Vencimento da fatura: ')+dataBR(v1)}
+  for(const c of [data,valor,forma,cartao,modo,qtd])c.oninput=c.onchange=atualizar;
   const salvar=el('button','Salvar '+natureza,'principal',async()=>{
-    const v=validar('saldo',valor.value);
-    if(!data.value||!v||v<0||!cat.value||!conta.value)return alert('Preencha data, valor maior que zero, categoria e conta.');
-    const novo={tipo:'lanc',natureza,data:data.value,valor:v,categoria:+cat.value,conta:+conta.value,pessoa:pessoa.value?+pessoa.value:null};
-    if(antigo)novo.id=antigo.id;
+    const v=validar('saldo',valor.value),credito=gasto&&forma.value==='cartao';
+    if(!data.value||!(v>0)||!cat.value||!pessoa.value||(gasto&&!forma.value)||(!credito&&!conta.value)||(credito&&(!cartao.value||!modo.value)))
+      return alert('Preencha todos os campos, com valor maior que zero.');
+    const base={tipo:'lanc',natureza,categoria:+cat.value,pessoa:+pessoa.value};
+    let novos=[{...base,data:data.value,valor:v,conta:+conta.value}];
+    if(credito){
+      const c=de('cartao').find(x=>x.id===+cartao.value),n=numParcelas();
+      if(!c.conta)return alert('Edite este cartão e vincule uma conta bancária.');
+      if(!valido(n)||v<n)return alert('Informe de 2 a 48 parcelas.');
+      const partes=dividir(v,n),grupo=antigo?.grupo??Date.now();
+      novos=vencimentos(data.value,c,n).map((venc,i)=>({...base,data:venc,compra:data.value,valor:partes[i],total:v,conta:c.conta,cartao:c.id,grupo,parcela:i+1,parcelas:n}))}
+    const velhos=antigo?itens.filter(i=>antigo.grupo?i.grupo===antigo.grupo:i.id===antigo.id):[];
+    if(antigo&&!antigo.grupo&&!credito)novos[0].id=antigo.id;
     salvar.disabled=true; // evita lançar duas vezes
-    try{await operar('readwrite',s=>s.put(novo));mesAtual=novo.data.slice(0,7);voltar()}
+    try{await operar('readwrite',o=>{let p;for(const x of velhos)p=o.delete(x.id);for(const x of novos)p=o.put(x);return p});
+      mesAtual=novos[0].data.slice(0,7);voltar()}
     catch(e){salvar.disabled=false;alert('Não foi possível salvar.')}});
-  mostrar(...topo,campo('Data',data),campo('Valor (R$)',valor),campo('Categoria',cat),
-    campo(gasto?'Conta (Pix ou débito)':'Conta que recebeu',conta),campo(gasto?'Pessoa destino':'Origem',pessoa),salvar)}
+  mostrar(...topo,campo('Data',data),campo(gasto?'Valor total (R$)':'Valor (R$)',valor),campo('Categoria',cat),
+    ...(gasto?[campo('Forma de pagamento',forma)]:[]),blocos.cartao,blocos.modo,blocos.qtd,blocos.conta,
+    campo(gasto?'Pessoa destino':'Origem',pessoa),previa,salvar);
+  atualizar()}
 
 async function extrato(filtro=''){
   const itens=await todos(),nome=id=>itens.find(i=>i.id===id)?.nome;
@@ -123,11 +166,14 @@ async function extrato(filtro=''){
   s.value=filtro;s.onchange=()=>extrato(s.value);
   const linhas=doMes(itens).filter(i=>!filtro||i.natureza===filtro).sort((a,b)=>b.data.localeCompare(a.data)||b.id-a.id).map(i=>{
     const d=el('div','','item');
-    const info=el('span',`${dataBR(i.data)}, ${nome(i.categoria)}`);
+    const info=el('span',`${dataBR(i.compra??i.data)}, ${nome(i.categoria)}`+(i.parcelas>1?` (${i.parcela}/${i.parcelas})`:''));
     info.append(el('br'),el('b',(i.natureza==='gasto'?'- ':'+ ')+reais(i.valor)),el('br'),
-      el('small',[nome(i.conta),nome(i.pessoa)].filter(Boolean).join(', ')));
+      el('small',[i.cartao?`${nome(i.cartao)}, vence ${dataBR(i.data)}`:nome(i.conta),nome(i.pessoa)].filter(Boolean).join(', ')));
     d.append(info,el('button','Editar','',()=>lancar(i.natureza,i,()=>extrato(filtro))),el('button','Excluir','apagar',async()=>{
-      if(confirm('Excluir este lançamento?')){await operar('readwrite',o=>o.delete(i.id));extrato(filtro)}}));
+      let ids=[];
+      if(i.parcelas>1&&confirm('Excluir a compra inteira, com todas as parcelas?'))ids=itens.filter(x=>x.grupo===i.grupo).map(x=>x.id);
+      else if(confirm(i.parcelas>1?'Excluir somente esta parcela?':'Excluir este lançamento?'))ids=[i.id];
+      if(ids.length){await operar('readwrite',o=>{let p;for(const id of ids)p=o.delete(id);return p});extrato(filtro)}}));
     return d});
   mostrar(el('button','Voltar','',inicio),el('h1','Extrato'),seletorMes(()=>extrato(filtro)),s,
     ...(linhas.length?linhas:[el('p','Nenhum lançamento neste mês.')]))}
@@ -138,23 +184,24 @@ async function lista(tipo,editando){
   const entradas={};
   const form=el('div');
   for(const [c,rotulo,teclado] of [['nome','Nome'],...campos]){
-    const l=el('label',rotulo),i=el('input');if(teclado)i.inputMode=teclado;
+    const l=el('label',rotulo),i=el(c==='conta'?'select':'input');if(teclado)i.inputMode=teclado;
+    if(c==='conta')i.append(new Option('Escolha',''),...tudo.filter(x=>x.tipo==='conta').map(x=>new Option(x.nome,x.id)));
     if(c==='saldo')i.inputMode='text'; // permite o sinal de menos
-    if(editando)i.value=c==='saldo'?(editando.saldo/100).toFixed(2).replace('.',','):editando[c];
+    if(editando)i.value=c==='saldo'?(editando.saldo/100).toFixed(2).replace('.',','):editando[c]??'';
     l.append(i);form.append(l);entradas[c]=i}
   form.append(el('button',editando?'Salvar alteração':'Adicionar','principal',async()=>{
     const novo={tipo,nome:entradas.nome.value.trim()};
     if(!novo.nome)return alert('Preencha o nome.');
-    for(const [c,rotulo] of campos){novo[c]=validar(c,entradas[c].value);
+    for(const [c,rotulo] of campos){novo[c]=c==='conta'?(+entradas[c].value||null):validar(c,entradas[c].value);
       if(novo[c]===null)return alert('Confira o campo: '+rotulo)}
     if(editando)novo.id=editando.id;
     try{await operar('readwrite',s=>s.put(novo));lista(tipo)}catch(e){alert('Não foi possível salvar.')}}));
   const linhas=itens.map(i=>{const d=el('div','','item');
     let info=i.nome;
     if(tipo==='conta')info+=', saldo atual '+reais(saldoConta(i,tudo));
-    if(tipo==='cartao')info+=`, fecha dia ${i.fechamento}, vence dia ${i.vencimento}`;
+    if(tipo==='cartao')info+=`, ${tudo.find(x=>x.id===i.conta)?.nome??'SEM CONTA (edite)'}, fecha dia ${i.fechamento}, vence dia ${i.vencimento}`;
     d.append(el('span',info),el('button','Editar','',()=>lista(tipo,i)),el('button','Excluir','apagar',async()=>{
-      if(tudo.some(l=>l.tipo==='lanc'&&[l.categoria,l.conta,l.pessoa].includes(i.id)))return alert('Este cadastro tem lançamentos e não pode ser excluído.');
+      if(tudo.some(l=>['lanc','cartao'].includes(l.tipo)&&[l.categoria,l.conta,l.pessoa,l.cartao].includes(i.id)))return alert('Este cadastro está em uso e não pode ser excluído.');
       if(confirm(`Excluir "${i.nome}"?`)){await operar('readwrite',s=>s.delete(i.id));lista(tipo)}}));
     return d});
   mostrar(el('button','Voltar','',inicio),el('h1',titulo),form,el('h2','Cadastrados'),
