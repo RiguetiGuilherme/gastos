@@ -92,14 +92,18 @@ const saldoConta=(c,itens)=>{const l=itens.filter(i=>i.tipo==='lanc'&&i.conta===
   return c.saldo+soma(l,'receita')-soma(l,'gasto')};
 
 async function inicio(){
-  const l=doMes(await todos()),r=soma(l,'receita'),g=soma(l,'gasto');
+  const tudo=await todos();
+  const listaFixos=tudo.filter(i=>i.tipo==='fixo');
+  const feitos=listaFixos.filter(f=>tudo.some(i=>i.tipo==='lanc'&&i.fixo===f.id&&(i.compra??i.data).startsWith(mesAtual))).length;
+  const aviso=el('p',listaFixos.length?`Despesas fixas lançadas: ${feitos} de ${listaFixos.length}`+(feitos===listaFixos.length?' ✓':''):'');
+  const l=doMes(tudo),r=soma(l,'receita'),g=soma(l,'gasto');
   const resumo=el('div','','resumo');
   for(const [nome,valor,classe] of [['Receitas',r],['Débitos',g],['Saldo do mês',r-g,'saldo']]){
     const d=el('div',nome,classe);d.append(el('b',reais(valor)));resumo.append(d)}
-  const breve=['Gastos fixos e assinaturas','Backup'].map(n=>{const b=el('button',n+' (em breve)');b.disabled=true;return b});
-  mostrar(el('h1','Controle de gastos'),seletorMes(inicio),resumo,el('h2','Lançamentos'),
+  const breve=['Backup'].map(n=>{const b=el('button',n+' (em breve)');b.disabled=true;return b});
+  mostrar(el('h1','Controle de gastos'),seletorMes(inicio),resumo,aviso,el('h2','Lançamentos'),
     el('button','Lançar gasto','principal',()=>lancar('gasto')),el('button','Lançar receita','principal',()=>lancar('receita')),
-    el('button','Extrato','',()=>extrato()),...breve,
+    el('button','Extrato','',()=>extrato()),el('button','Gastos fixos e assinaturas','',()=>fixos()),...breve,
     el('h2','Cadastros'),...Object.keys(TIPOS).map(t=>el('button',TIPOS[t].titulo,'',()=>lista(t))))}
 
 async function lancar(natureza,antigo,voltar=inicio){
@@ -148,7 +152,7 @@ async function lancar(natureza,antigo,voltar=inicio){
     const v=validar('saldo',valor.value),credito=gasto&&forma.value==='cartao';
     if(!data.value||!(v>0)||!cat.value||!pessoa.value||(gasto&&!forma.value)||((!gasto||forma.value==='pix')&&!conta.value)||(credito&&(!cartao.value||!modo.value)))
       return alert('Preencha todos os campos, com valor maior que zero.');
-    const base={tipo:'lanc',natureza,categoria:+cat.value,pessoa:+pessoa.value};
+    const base={...(antigo?.fixo&&{fixo:antigo.fixo}),tipo:'lanc',natureza,categoria:+cat.value,pessoa:+pessoa.value};
     let novos=[{...base,data:data.value,valor:v,conta:gasto&&forma.value==='dinheiro'?null:+conta.value}];
     if(credito){
       const c=de('cartao').find(x=>x.id===+cartao.value),n=numParcelas();
@@ -167,13 +171,73 @@ async function lancar(natureza,antigo,voltar=inicio){
     campo(gasto?'Pessoa destino':'Origem',pessoa),previa,salvar);
   atualizar()}
 
+// ---------- GASTOS FIXOS ----------
+const textoValor=c=>(c/100).toFixed(2).replace('.',',');
+const rotular=(rotulo,controle)=>{const l=el('label',rotulo);l.append(controle);return l};
+function fixos(){mostrar(el('button','Voltar','',inicio),el('h1','Gastos fixos e assinaturas'),
+  el('button','Cadastrar','principal',()=>cadastroFixo()),el('button','Lançar','principal',()=>lancarFixos()))}
+
+async function cadastroFixo(antigo){
+  const itens=await todos(),de=t=>itens.filter(i=>i.tipo===t);
+  const escolha=(lista,valor)=>{const x=el('select');x.append(new Option('Escolha',''),...lista.map(o=>new Option(o.nome,o.id)));x.value=valor??'';return x};
+  const nome=el('input');nome.value=antigo?.nome??'';
+  const valor=el('input');valor.inputMode='decimal';if(antigo)valor.value=textoValor(antigo.valor);
+  const cat=escolha(de('catGasto'),antigo?.categoria),pessoa=escolha(de('pessoa'),antigo?.pessoa);
+  const forma=escolha([{id:'pix',nome:'Pix / Débito'},{id:'cartao',nome:'Cartão de crédito'}],antigo?(antigo.cartao?'cartao':'pix'):'');
+  const conta=escolha(de('conta'),antigo?.conta),cartao=escolha(de('cartao'),antigo?.cartao);
+  const bConta=rotular('Conta',conta),bCartao=rotular('Cartão',cartao);
+  const atualizar=()=>{bConta.hidden=forma.value!=='pix';bCartao.hidden=forma.value!=='cartao'};
+  forma.onchange=atualizar;atualizar();
+  const salvar=el('button',antigo?'Salvar alteração':'Adicionar','principal',async()=>{
+    const v=validar('saldo',valor.value),credito=forma.value==='cartao';
+    if(!nome.value.trim()||!(v>0)||!cat.value||!pessoa.value||!forma.value||!(credito?cartao.value:conta.value))
+      return alert('Preencha todos os campos.');
+    const novo={tipo:'fixo',nome:nome.value.trim(),valor:v,categoria:+cat.value,pessoa:+pessoa.value,
+      conta:credito?null:+conta.value,cartao:credito?+cartao.value:null};
+    if(antigo)novo.id=antigo.id;
+    salvar.disabled=true;
+    try{await operar('readwrite',o=>o.put(novo));cadastroFixo()}catch(e){salvar.disabled=false;alert('Não foi possível salvar.')}});
+  const linhas=de('fixo').map(f=>{const d=el('div','','item');
+    d.append(el('span',`${f.nome}, ${reais(f.valor)}`),el('button','Editar','',()=>cadastroFixo(f)),el('button','Excluir','apagar',async()=>{
+      if(confirm(`Excluir "${f.nome}"? Os lançamentos já feitos continuam no extrato.`)){await operar('readwrite',o=>o.delete(f.id));cadastroFixo()}}));
+    return d});
+  mostrar(el('button','Voltar','',fixos),el('h1','Cadastro de gastos fixos'),rotular('Nome',nome),rotular('Valor (R$)',valor),
+    rotular('Categoria',cat),rotular('Forma de pagamento',forma),bConta,bCartao,rotular('Pessoa destino',pessoa),salvar,
+    el('h2','Cadastrados'),...(linhas.length?linhas:[el('p','Nenhum gasto fixo cadastrado.')]))}
+
+async function lancarFixos(dataEscolhida=hoje()){
+  const itens=await todos(),nomeDe=id=>itens.find(i=>i.id===id)?.nome;
+  const data=el('input');data.type='date';data.value=dataEscolhida;
+  data.onchange=()=>{if(data.value)lancarFixos(data.value)};
+  const blocos=itens.filter(i=>i.tipo==='fixo').map(f=>{
+    const feitos=itens.filter(i=>i.tipo==='lanc'&&i.fixo===f.id).map(i=>i.compra??i.data).sort();
+    const noMes=feitos.some(d=>d.startsWith(dataEscolhida.slice(0,7)));
+    const valor=el('input');valor.inputMode='decimal';valor.value=textoValor(f.valor);
+    const botao=el('button',noMes?'Lançar de novo':'Lançar','principal',async()=>{
+      const v=validar('saldo',valor.value);
+      if(!data.value||!(v>0))return alert('Informe a data e um valor maior que zero.');
+      if(noMes&&!confirm(`"${f.nome}" já foi lançado neste mês. Lançar outra vez?`))return;
+      const novo={tipo:'lanc',natureza:'gasto',fixo:f.id,categoria:f.categoria,pessoa:f.pessoa,data:data.value,valor:v,conta:f.conta};
+      if(f.cartao){const c=itens.find(i=>i.id===f.cartao);
+        if(!c?.conta)return alert('Edite o cartão e vincule uma conta bancária.');
+        Object.assign(novo,{data:vencimentos(data.value,c,1)[0],compra:data.value,total:v,conta:c.conta,cartao:c.id,grupo:Date.now(),parcela:1,parcelas:1})}
+      botao.disabled=true;
+      try{await operar('readwrite',o=>o.put(novo));lancarFixos(data.value)}catch(e){botao.disabled=false;alert('Não foi possível salvar.')}});
+    const b=el('div');
+    b.append(el('h2',f.nome+(noMes?' ✓ lançado no mês':'')),
+      el('small',(f.cartao?'Cartão: ':'Pix / Débito: ')+nomeDe(f.cartao??f.conta)),
+      rotular('Valor (R$)',valor),el('small','Último lançamento: '+(feitos.length?dataBR(feitos.at(-1)):'nunca')),botao);
+    return b});
+  mostrar(el('button','Voltar','',fixos),el('h1','Lançar gastos fixos'),rotular('Data do lançamento',data),
+    ...(blocos.length?blocos:[el('p','Cadastre um gasto fixo primeiro.')]))}
+
 async function extrato(filtro=''){
   const itens=await todos(),nome=id=>itens.find(i=>i.id===id)?.nome;
   const s=el('select');s.append(new Option('Tudo',''),new Option('Só gastos','gasto'),new Option('Só receitas','receita'));
   s.value=filtro;s.onchange=()=>extrato(s.value);
   const linhas=doMes(itens).filter(i=>!filtro||i.natureza===filtro).sort((a,b)=>b.data.localeCompare(a.data)||b.id-a.id).map(i=>{
     const d=el('div','','item');
-    const info=el('span',`${dataBR(i.compra??i.data)}, ${nome(i.categoria)}`+(i.parcelas>1?` (${i.parcela}/${i.parcelas})`:''));
+    const info=el('span',`${dataBR(i.compra??i.data)}, ${nome(i.fixo)?nome(i.fixo)+', ':''}${nome(i.categoria)}`+(i.parcelas>1?` (${i.parcela}/${i.parcelas})`:''));
     info.append(el('br'),el('b',(i.natureza==='gasto'?'- ':'+ ')+reais(i.valor)),el('br'),
       el('small',[i.cartao?`${nome(i.cartao)}, vence ${dataBR(i.data)}`:nome(i.conta)??'Dinheiro',nome(i.pessoa)].filter(Boolean).join(', ')));
     d.append(info,el('button','Editar','',()=>lancar(i.natureza,i,()=>extrato(filtro))),el('button','Excluir','apagar',async()=>{
@@ -208,7 +272,7 @@ async function lista(tipo,editando){
     if(tipo==='conta')info+=', saldo atual '+reais(saldoConta(i,tudo));
     if(tipo==='cartao')info+=`, ${tudo.find(x=>x.id===i.conta)?.nome??'SEM CONTA (edite)'}, fecha dia ${i.fechamento}, vence dia ${i.vencimento}`;
     d.append(el('span',info),el('button','Editar','',()=>lista(tipo,i)),el('button','Excluir','apagar',async()=>{
-      if(tudo.some(l=>['lanc','cartao'].includes(l.tipo)&&[l.categoria,l.conta,l.pessoa,l.cartao].includes(i.id)))return alert('Este cadastro está em uso e não pode ser excluído.');
+      if(tudo.some(l=>['lanc','cartao','fixo'].includes(l.tipo)&&[l.categoria,l.conta,l.pessoa,l.cartao].includes(i.id)))return alert('Este cadastro está em uso e não pode ser excluído.');
       if(confirm(`Excluir "${i.nome}"?`)){await operar('readwrite',s=>s.delete(i.id));lista(tipo)}}));
     return d});
   mostrar(el('button','Voltar','',inicio),el('h1',titulo),form,el('h2','Cadastrados'),
