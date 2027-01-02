@@ -334,11 +334,26 @@ function aporte(atual,meta,meses,taxa){const r=taxa/100,f=(1+r)**meses;
   return Math.max(0,Math.ceil(r?(meta-atual*f)*r/(f-1):(meta-atual)/meses))}
 const entrada=(valor='',tipo)=>{const i=el('input');if(tipo)i.type=tipo;else i.inputMode='decimal';i.value=valor;return i};
 
+// barras com o valor no fim de cada mês (até 12 meses, a partir do 1º lançamento)
+function evolucao(invs,itens){
+  const ids=invs.map(i=>i.id),movs=itens.filter(i=>i.tipo==='mov'&&ids.includes(i.inv));
+  const agora=hoje().slice(0,7),primeiro=movs.map(x=>x.data.slice(0,7)).sort()[0]??agora;
+  const [a,m]=agora.split('-').map(Number),dados=[];
+  for(let n=11;n>=0;n--){const d=new Date(a,m-1-n,1),mes=`${d.getFullYear()}-${doisDig(d.getMonth()+1)}`;
+    if(mes<primeiro)continue;
+    const ate=itens.filter(i=>i.tipo!=='mov'||i.data.slice(0,7)<=mes);
+    dados.push([`${mes.slice(5)}/${mes.slice(0,4)}`,invs.reduce((t,i)=>t+valorAtual(i,ate),0)])}
+  const maior=Math.max(1,...dados.map(d=>d[1]));
+  return dados.map(([mes,v])=>{const d=el('div',`${mes}: ${reais(v)}`),barra=el('div');
+    barra.style.cssText=`height:12px;margin:4px 0 10px;border-radius:6px;background:var(--cor);width:${Math.max(0,v/maior*100)}%`;
+    d.append(barra);return d})}
+
 async function investimentos(){
   const itens=await todos(),invs=itens.filter(i=>i.tipo==='inv'),nome=id=>itens.find(i=>i.id===id)?.nome;
   mostrar(el('button','Voltar','',inicio),el('h1','Investimentos'),
     el('h2','Total investido: '+reais(invs.reduce((t,i)=>t+valorAtual(i,itens),0))),
     el('button','Novo investimento','principal',()=>formInv()),
+    ...(invs.length?[el('h2','Evolução do total'),...evolucao(invs,itens)]:[]),el('h2','Meus investimentos'),
     ...invs.map(i=>el('button',`${i.nome} (${nome(i.conta)}): ${reais(valorAtual(i,itens))}`,'',()=>detalhe(i.id))))}
 
 async function formInv(antigo){
@@ -378,6 +393,7 @@ async function detalhe(id){
   const mexe=el('select');mexe.append(new Option('Sim','1'),new Option('Não',''));
   const bMexe=rotular('Movimentar o saldo da conta corrente?',mexe);
   op.onchange=()=>{bMexe.hidden=op.value==='rendimento'};
+  blocos.push(el('h2','Evolução'),...evolucao([inv],itens));
   blocos.push(el('h2','Novo lançamento'),rotular('Tipo',op),rotular('Data',data),rotular('Valor (R$)',valor),bMexe,
     el('p','Rendimento negativo: digite com sinal de menos.'),
     el('button','Lançar','principal',async e=>{
