@@ -89,7 +89,10 @@ const doMes=itens=>itens.filter(i=>i.tipo==='lanc'&&i.data.startsWith(mesAtual))
 const soma=(itens,n)=>itens.filter(i=>i.natureza===n).reduce((t,i)=>t+i.valor,0);
 // o que já saiu ou entrou na conta: cartão só conta quando a fatura é paga
 const movimentos=(c,itens)=>itens.filter(i=>i.tipo==='lanc'&&(i.cartao?i.pago?.conta===c.id:i.conta===c.id))
-  .map(i=>({...i,quando:i.cartao?i.pago.data:i.data})).filter(i=>i.quando<=hoje());
+  .map(i=>({...i,quando:i.cartao?i.pago.data:i.data}))
+  .concat(itens.filter(i=>i.tipo==='mov'&&i.conta===c.id).map(i=>({valor:i.valor,quando:i.data,natureza:i.operacao==='deposito'?'gasto':'receita',
+    texto:(i.operacao==='deposito'?'Depósito em ':'Resgate de ')+(itens.find(x=>x.id===i.inv)?.nome??'investimento')})))
+  .filter(i=>i.quando<=hoje());
 const saldoConta=(c,itens)=>{const l=movimentos(c,itens);return c.saldo+soma(l,'receita')-soma(l,'gasto')};
 
 async function inicio(){
@@ -104,7 +107,7 @@ async function inicio(){
   const breve=['Backup'].map(n=>{const b=el('button',n+' (em breve)');b.disabled=true;return b});
   mostrar(el('h1','Controle de gastos'),seletorMes(inicio),resumo,aviso,el('h2','Lançamentos'),
     el('button','Lançar gasto','principal',()=>lancar('gasto')),el('button','Lançar receita','principal',()=>lancar('receita')),
-    el('button','Extrato','',()=>extrato()),el('button','Faturas dos cartões','',()=>faturas()),el('button','Painel','',()=>painel()),el('button','Gastos fixos e assinaturas','',()=>fixos()),...breve,
+    el('button','Extrato','',()=>extrato()),el('button','Faturas dos cartões','',()=>faturas()),el('button','Painel','',()=>painel()),el('button','Investimentos','',()=>investimentos()),el('button','Gastos fixos e assinaturas','',()=>fixos()),...breve,
     el('h2','Cadastros'),...Object.keys(TIPOS).map(t=>el('button',TIPOS[t].titulo,'',()=>lista(t))))}
 
 async function lancar(natureza,antigo,voltar=inicio){
@@ -288,7 +291,7 @@ async function contaCorrente(id){
   mostrar(...topo,seletor(contas.map(x=>[x.id,x.nome]),c.id,v=>contaCorrente(+v)),
     el('h2','Saldo atual: '+reais(saldoConta(c,itens))),seletorMes(()=>contaCorrente(c.id)),
     ...(l.length?l.map(i=>linha((i.natureza==='gasto'?'- ':'+ ')+reais(i.valor),
-      `${dataBR(i.quando)}, ${nome(i.categoria)}`+(i.cartao?`, fatura ${nome(i.cartao)}`:''))):[el('p','Sem movimentos neste mês.')]))}
+      `${dataBR(i.quando)}, ${i.texto??nome(i.categoria)}`+(i.cartao?`, fatura ${nome(i.cartao)}`:''))):[el('p','Sem movimentos neste mês.')]))}
 
 async function porPessoa(){
   const itens=await todos(),lancs=itens.filter(i=>i.tipo==='lanc');
@@ -323,6 +326,73 @@ async function grafico(op={natureza:'gasto',por:'categoria',periodo:'mes'}){
     seletor([['categoria','Por categoria'],['pessoa','Por pessoa']],op.por,mudar('por')),
     seletor([['mes','Mês'],['tudo','Todo o histórico']],op.periodo,mudar('periodo')),
     ...(op.periodo==='mes'?[seletorMes(()=>grafico(op))]:[]),svg,info,...legenda)}
+
+// ---------- INVESTIMENTOS ----------
+const valorAtual=(inv,itens)=>itens.filter(i=>i.tipo==='mov'&&i.inv===inv.id).reduce((t,i)=>t+(i.operacao==='resgate'?-i.valor:i.valor),inv.inicial);
+// aporte mensal para chegar à meta; taxa em % ao mês (0 = sem rendimento)
+function aporte(atual,meta,meses,taxa){const r=taxa/100,f=(1+r)**meses;
+  return Math.max(0,Math.ceil(r?(meta-atual*f)*r/(f-1):(meta-atual)/meses))}
+const entrada=(valor='',tipo)=>{const i=el('input');if(tipo)i.type=tipo;else i.inputMode='decimal';i.value=valor;return i};
+
+async function investimentos(){
+  const itens=await todos(),invs=itens.filter(i=>i.tipo==='inv'),nome=id=>itens.find(i=>i.id===id)?.nome;
+  mostrar(el('button','Voltar','',inicio),el('h1','Investimentos'),
+    el('h2','Total investido: '+reais(invs.reduce((t,i)=>t+valorAtual(i,itens),0))),
+    el('button','Novo investimento','principal',()=>formInv()),
+    ...invs.map(i=>el('button',`${i.nome} (${nome(i.conta)}): ${reais(valorAtual(i,itens))}`,'',()=>detalhe(i.id))))}
+
+async function formInv(antigo){
+  const itens=await todos(),contas=itens.filter(i=>i.tipo==='conta');
+  const voltar=()=>antigo?detalhe(antigo.id):investimentos();
+  const topo=[el('button','Voltar','',voltar),el('h1',antigo?'Editar investimento':'Novo investimento')];
+  if(!contas.length)return mostrar(...topo,el('p','Cadastre uma conta bancária primeiro.'));
+  const nome=el('input');nome.value=antigo?.nome??'';
+  const conta=el('select');conta.append(new Option('Escolha',''),...contas.map(c=>new Option(c.nome,c.id)));conta.value=antigo?.conta??'';
+  const inicial=entrada(antigo?textoValor(antigo.inicial):'');
+  const meta=entrada(antigo?.meta?textoValor(antigo.meta):''),prazo=entrada(antigo?.prazo??'','month');
+  const taxa=entrada(String(antigo?.taxa??0).replace('.',','));
+  mostrar(...topo,rotular('Nome',nome),rotular('Conta',conta),rotular('Valor já investido hoje (R$)',inicial),
+    el('h2','Meta (opcional)'),rotular('Meta de valor (R$)',meta),rotular('Alcançar até (mês)',prazo),
+    rotular('Rendimento esperado ao mês (%)',taxa),
+    el('button','Salvar','principal',async()=>{
+      const v=validar('saldo',inicial.value),m=validar('saldo',meta.value),t=Number(taxa.value.replace(',','.')||0);
+      if(!nome.value.trim()||!conta.value||!inicial.value.trim()||!(v>=0))return alert('Preencha nome, conta e valor já investido (pode ser 0).');
+      if(!(m>=0)||!(t>=0&&t<=20)||!!m!==!!prazo.value)return alert('Na meta, informe o valor e o mês, com rendimento de 0 a 20%.');
+      const novo={tipo:'inv',nome:nome.value.trim(),conta:+conta.value,inicial:v,meta:m,prazo:prazo.value,taxa:t};
+      if(antigo)novo.id=antigo.id;
+      try{const id=await operar('readwrite',o=>o.put(novo));detalhe(id)}catch(e){alert('Não foi possível salvar.')}}))}
+
+async function detalhe(id){
+  const itens=await todos(),inv=itens.find(i=>i.id===id);
+  const movs=itens.filter(i=>i.tipo==='mov'&&i.inv===id).sort((a,b)=>b.data.localeCompare(a.data)||b.id-a.id);
+  const atual=valorAtual(inv,itens),NOMES={deposito:'Depósito',rendimento:'Rendimento',resgate:'Resgate'};
+  const blocos=[el('button','Voltar','',investimentos),el('h1',inv.nome),el('h2','Valor atual: '+reais(atual))];
+  if(inv.meta){
+    const [a,m]=inv.prazo.split('-').map(Number),agora=new Date();
+    const meses=(a-agora.getFullYear())*12+m-1-agora.getMonth();
+    blocos.push(el('p',`Meta: ${reais(inv.meta)} até ${String(m).padStart(2,'0')}/${a} (${Math.max(0,Math.floor(atual/inv.meta*100))}% alcançado)`),
+      el('p',atual>=inv.meta?'Meta alcançada ✓':meses<1?'O prazo chegou. Edite a meta para recalcular.':
+        `Invista ${reais(aporte(atual,inv.meta,meses,inv.taxa))} por mês, durante ${meses} meses.`))}
+  const op=el('select');op.append(...Object.entries(NOMES).map(([v,t])=>new Option(t,v)));
+  const data=entrada(hoje(),'date'),valor=entrada();
+  const mexe=el('select');mexe.append(new Option('Sim','1'),new Option('Não',''));
+  const bMexe=rotular('Movimentar o saldo da conta corrente?',mexe);
+  op.onchange=()=>{bMexe.hidden=op.value==='rendimento'};
+  blocos.push(el('h2','Novo lançamento'),rotular('Tipo',op),rotular('Data',data),rotular('Valor (R$)',valor),bMexe,
+    el('p','Rendimento negativo: digite com sinal de menos.'),
+    el('button','Lançar','principal',async e=>{
+      const v=validar('saldo',valor.value);
+      if(!data.value||!v||(v<0&&op.value!=='rendimento'))return alert('Informe a data e um valor válido.');
+      e.target.disabled=true;
+      try{await operar('readwrite',o=>o.put({tipo:'mov',inv:id,operacao:op.value,data:data.value,valor:v,conta:op.value!=='rendimento'&&mexe.value?inv.conta:null}));detalhe(id)}
+      catch(x){e.target.disabled=false;alert('Não foi possível salvar.')}}),
+    el('h2','Histórico'),...movs.map(x=>{const d=linha(`${NOMES[x.operacao]}: ${reais(x.valor)}`,dataBR(x.data));
+      d.append(el('button','Excluir','apagar',async()=>{if(confirm('Excluir este lançamento?')){await operar('readwrite',o=>o.delete(x.id));detalhe(id)}}));return d}),
+    el('button','Editar investimento e meta','',()=>formInv(inv)),
+    el('button','Excluir investimento','apagar',async()=>{
+      if(!confirm('Excluir o investimento e todo o histórico? O saldo da conta será recalculado.'))return;
+      await operar('readwrite',o=>{let p=o.delete(id);for(const x of movs)p=o.delete(x.id);return p});investimentos()}));
+  mostrar(...blocos)}
 
 async function extrato(filtro=''){
   const itens=await todos(),nome=id=>itens.find(i=>i.id===id)?.nome;
@@ -365,7 +435,7 @@ async function lista(tipo,editando){
     if(tipo==='conta')info+=', saldo atual '+reais(saldoConta(i,tudo));
     if(tipo==='cartao')info+=`, ${tudo.find(x=>x.id===i.conta)?.nome??'SEM CONTA (edite)'}, fecha dia ${i.fechamento}, vence dia ${i.vencimento}`;
     d.append(el('span',info),el('button','Editar','',()=>lista(tipo,i)),el('button','Excluir','apagar',async()=>{
-      if(tudo.some(l=>['lanc','cartao','fixo'].includes(l.tipo)&&[l.categoria,l.conta,l.pessoa,l.cartao,l.pago?.conta].includes(i.id)))return alert('Este cadastro está em uso e não pode ser excluído.');
+      if(tudo.some(l=>['lanc','cartao','fixo','inv','mov'].includes(l.tipo)&&[l.categoria,l.conta,l.pessoa,l.cartao,l.pago?.conta].includes(i.id)))return alert('Este cadastro está em uso e não pode ser excluído.');
       if(confirm(`Excluir "${i.nome}"?`)){await operar('readwrite',s=>s.delete(i.id));lista(tipo)}}));
     return d});
   mostrar(el('button','Voltar','',inicio),el('h1',titulo),form,el('h2','Cadastrados'),
