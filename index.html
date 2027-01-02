@@ -87,9 +87,10 @@ function seletorMes(redesenhar){
   return barra}
 const doMes=itens=>itens.filter(i=>i.tipo==='lanc'&&i.data.startsWith(mesAtual));
 const soma=(itens,n)=>itens.filter(i=>i.natureza===n).reduce((t,i)=>t+i.valor,0);
-// saldo da conta: inicial + receitas - gastos até hoje
-const saldoConta=(c,itens)=>{const l=itens.filter(i=>i.tipo==='lanc'&&i.conta===c.id&&i.data<=hoje());
-  return c.saldo+soma(l,'receita')-soma(l,'gasto')};
+// o que já saiu ou entrou na conta: cartão só conta quando a fatura é paga
+const movimentos=(c,itens)=>itens.filter(i=>i.tipo==='lanc'&&(i.cartao?i.pago?.conta===c.id:i.conta===c.id))
+  .map(i=>({...i,quando:i.cartao?i.pago.data:i.data})).filter(i=>i.quando<=hoje());
+const saldoConta=(c,itens)=>{const l=movimentos(c,itens);return c.saldo+soma(l,'receita')-soma(l,'gasto')};
 
 async function inicio(){
   const tudo=await todos();
@@ -103,7 +104,7 @@ async function inicio(){
   const breve=['Backup'].map(n=>{const b=el('button',n+' (em breve)');b.disabled=true;return b});
   mostrar(el('h1','Controle de gastos'),seletorMes(inicio),resumo,aviso,el('h2','Lançamentos'),
     el('button','Lançar gasto','principal',()=>lancar('gasto')),el('button','Lançar receita','principal',()=>lancar('receita')),
-    el('button','Extrato','',()=>extrato()),el('button','Faturas dos cartões','',()=>faturas()),el('button','Gastos fixos e assinaturas','',()=>fixos()),...breve,
+    el('button','Extrato','',()=>extrato()),el('button','Faturas dos cartões','',()=>faturas()),el('button','Painel','',()=>painel()),el('button','Gastos fixos e assinaturas','',()=>fixos()),...breve,
     el('h2','Cadastros'),...Object.keys(TIPOS).map(t=>el('button',TIPOS[t].titulo,'',()=>lista(t))))}
 
 async function lancar(natureza,antigo,voltar=inicio){
@@ -162,6 +163,7 @@ async function lancar(natureza,antigo,voltar=inicio){
       novos=vencimentos(data.value,c,n).map((venc,i)=>({...base,data:venc,compra:data.value,valor:partes[i],total:v,conta:c.conta,cartao:c.id,grupo,parcela:i+1,parcelas:n}))}
     const velhos=antigo?itens.filter(i=>antigo.grupo?i.grupo===antigo.grupo:i.id===antigo.id):[];
     if(antigo&&!antigo.grupo&&!credito)novos[0].id=antigo.id;
+    for(const x of novos){const p=x.cartao&&velhos.find(o=>o.pago&&o.cartao===x.cartao&&o.data===x.data&&o.valor===x.valor);if(p)x.pago=p.pago}
     salvar.disabled=true; // evita lançar duas vezes
     try{await operar('readwrite',o=>{let p;for(const x of velhos)p=o.delete(x.id);for(const x of novos)p=o.put(x);return p});
       mesAtual=novos[0].data.slice(0,7);voltar()}
@@ -244,7 +246,20 @@ async function faturas(escolhido){
   const dia=(mes,n)=>{const d=new Date(a,mes,Math.min(n,new Date(a,mes+1,0).getDate()));return `${d.getFullYear()}-${doisDig(d.getMonth()+1)}-${doisDig(d.getDate())}`};
   const vence=compras[0]?.data??dia(m-1,c.vencimento);
   const fecha=dia(m-1-(c.vencimento>c.fechamento?0:1),c.fechamento);
-  const situacao=!total?'Sem compras':vence<=hoje()?'Vencida, descontada da conta':hoje()>=fecha?'Fechada, aguardando vencimento':'Aberta';
+  const abertas=compras.filter(i=>!i.pago),pagas=compras.filter(i=>i.pago);
+  const falta=abertas.reduce((t,i)=>t+i.valor,0);
+  const gravar=async lista=>{await operar('readwrite',o=>{let p;for(const x of lista)p=o.put(x);return p});faturas(c.id)};
+  const acoes=[];
+  if(falta){
+    const conta=el('select');conta.append(...itens.filter(i=>i.tipo==='conta').map(x=>new Option(x.nome,x.id)));conta.value=c.conta??'';
+    const data=el('input');data.type='date';data.value=hoje();data.max=hoje();
+    acoes.push(rotular('Pagar com a conta',conta),rotular('Data do pagamento',data),el('button','Pagar fatura: '+reais(falta),'principal',()=>{
+      if(!conta.value||!data.value||data.value>hoje())return alert('Escolha a conta e uma data até hoje.');
+      if(confirm(`Pagar ${reais(falta)}?`))gravar(abertas.map(i=>({...i,pago:{conta:+conta.value,data:data.value}})))}));
+  }
+  if(pagas.length)acoes.push(el('button','Desfazer pagamento','apagar',()=>{
+    if(confirm('Desfazer o pagamento desta fatura?'))gravar(pagas.map(({pago,...i})=>i))}));
+  const situacao=!total?'Sem compras':!falta?'Paga':vence<hoje()?'Vencida, não paga':hoje()>=fecha?'Fechada, aguardando vencimento':'Aberta';
   const resumo=el('div','','resumo');
   const caixa=el('div','Total da fatura','saldo');caixa.style.borderTop='0';caixa.style.paddingTop='0';caixa.append(el('b',reais(total)));
   resumo.append(caixa,el('div','Fecha em '+dataBR(fecha)),el('div','Vence em '+dataBR(vence)),el('div',situacao));
@@ -254,8 +269,60 @@ async function faturas(escolhido){
     info.append(el('br'),el('b',reais(i.valor)),el('br'),el('small',tipo+', '+nome(i.pessoa)));
     d.append(info,el('button','Editar','',()=>lancar('gasto',i,()=>faturas(c.id))));
     return d});
-  mostrar(...topo,s,seletorMes(()=>faturas(c.id)),el('p','O mês acima é o do vencimento.'),resumo,el('h2','Compras'),
+  mostrar(...topo,s,seletorMes(()=>faturas(c.id)),el('p','O mês acima é o do vencimento.'),resumo,...acoes,el('h2','Compras'),
     ...(linhas.length?linhas:[el('p','Nenhuma compra nesta fatura.')]))}
+
+// ---------- PAINEL ----------
+function painel(){mostrar(el('button','Voltar','',inicio),el('h1','Painel'),
+  el('button','Conta corrente','principal',()=>contaCorrente()),el('button','Saldo por pessoa','principal',()=>porPessoa()),
+  el('button','Gráfico de pizza','principal',()=>grafico()))}
+const seletor=(opcoes,valor,mudar)=>{const x=el('select');x.append(...opcoes.map(([v,t])=>new Option(t,v)));x.value=valor;x.style.marginBottom='8px';x.onchange=()=>mudar(x.value);return x};
+const linha=(texto,detalhe)=>{const d=el('div','','item'),x=el('span',texto);x.append(el('br'),el('small',detalhe));d.append(x);return d};
+
+async function contaCorrente(id){
+  const itens=await todos(),contas=itens.filter(i=>i.tipo==='conta'),nome=n=>itens.find(i=>i.id===n)?.nome;
+  const topo=[el('button','Voltar','',painel),el('h1','Conta corrente')];
+  if(!contas.length)return mostrar(...topo,el('p','Cadastre uma conta primeiro.'));
+  const c=contas.find(x=>x.id===id)??contas[0];
+  const l=movimentos(c,itens).filter(i=>i.quando.startsWith(mesAtual)).sort((a,b)=>b.quando.localeCompare(a.quando));
+  mostrar(...topo,seletor(contas.map(x=>[x.id,x.nome]),c.id,v=>contaCorrente(+v)),
+    el('h2','Saldo atual: '+reais(saldoConta(c,itens))),seletorMes(()=>contaCorrente(c.id)),
+    ...(l.length?l.map(i=>linha((i.natureza==='gasto'?'- ':'+ ')+reais(i.valor),
+      `${dataBR(i.quando)}, ${nome(i.categoria)}`+(i.cartao?`, fatura ${nome(i.cartao)}`:''))):[el('p','Sem movimentos neste mês.')]))}
+
+async function porPessoa(){
+  const itens=await todos(),lancs=itens.filter(i=>i.tipo==='lanc');
+  const resumir=l=>`entradas ${reais(soma(l,'receita'))}, saídas ${reais(soma(l,'gasto'))}, saldo ${reais(soma(l,'receita')-soma(l,'gasto'))}`;
+  const blocos=itens.filter(i=>i.tipo==='pessoa').flatMap(p=>{const l=lancs.filter(i=>i.pessoa===p.id);
+    return [el('h2',p.nome),linha('No mês',resumir(doMes(l))),linha('Geral',resumir(l))]});
+  mostrar(el('button','Voltar','',painel),el('h1','Saldo por pessoa'),seletorMes(porPessoa),
+    el('p','O geral soma todo o histórico, inclusive parcelas futuras.'),...blocos)}
+
+const CORES=['#0f8a6d','#e0a100','#d1495b','#3b7dd8','#8a5cc2','#e8743b','#5a9e3f','#c2588f','#6b7f8c','#9c6b3f'];
+async function grafico(op={natureza:'gasto',por:'categoria',periodo:'mes'}){
+  const itens=await todos(),mudar=k=>v=>grafico({...op,[k]:v});
+  const base=op.periodo==='mes'?doMes(itens):itens.filter(i=>i.tipo==='lanc');
+  const grupos={};
+  for(const i of base.filter(i=>i.natureza===op.natureza)){const n=itens.find(x=>x.id===i[op.por])?.nome??'Sem pessoa';grupos[n]=(grupos[n]??0)+i.valor}
+  const dados=Object.entries(grupos).sort((a,b)=>b[1]-a[1]),total=dados.reduce((t,d)=>t+d[1],0);
+  const NS='http://www.w3.org/2000/svg',svg=document.createElementNS(NS,'svg');
+  svg.setAttribute('viewBox','-105 -105 210 210');svg.style.cssText='width:100%;max-width:300px;display:block;margin:16px auto';
+  const info=el('p',total?'Total: '+reais(total)+'. Toque em uma fatia.':'Sem lançamentos para mostrar.');
+  let angulo=-Math.PI/2;
+  const legenda=dados.map(([n,v],k)=>{
+    const fim=angulo+v/total*2*Math.PI,ponto=a=>`${100*Math.cos(a)} ${100*Math.sin(a)}`;
+    const f=document.createElementNS(NS,dados.length>1?'path':'circle'),cor=CORES[k%CORES.length];
+    if(dados.length>1)f.setAttribute('d',`M0 0L${ponto(angulo)}A100 100 0 ${v/total>.5?1:0} 1 ${ponto(fim)}Z`);else f.setAttribute('r',100);
+    f.setAttribute('fill',cor);angulo=fim;
+    const texto=`${n}: ${reais(v)} (${(v/total*100).toFixed(1).replace('.',',')}%)`;
+    const tocar=()=>{info.textContent=texto;for(const o of svg.children)o.style.opacity=o===f?1:.35};
+    f.onclick=tocar;svg.append(f);
+    const b=el('button','● '+texto,'',tocar);b.style.color=cor;return b});
+  mostrar(el('button','Voltar','',painel),el('h1','Gráfico'),
+    seletor([['gasto','Gastos'],['receita','Receitas']],op.natureza,mudar('natureza')),
+    seletor([['categoria','Por categoria'],['pessoa','Por pessoa']],op.por,mudar('por')),
+    seletor([['mes','Mês'],['tudo','Todo o histórico']],op.periodo,mudar('periodo')),
+    ...(op.periodo==='mes'?[seletorMes(()=>grafico(op))]:[]),svg,info,...legenda)}
 
 async function extrato(filtro=''){
   const itens=await todos(),nome=id=>itens.find(i=>i.id===id)?.nome;
@@ -298,7 +365,7 @@ async function lista(tipo,editando){
     if(tipo==='conta')info+=', saldo atual '+reais(saldoConta(i,tudo));
     if(tipo==='cartao')info+=`, ${tudo.find(x=>x.id===i.conta)?.nome??'SEM CONTA (edite)'}, fecha dia ${i.fechamento}, vence dia ${i.vencimento}`;
     d.append(el('span',info),el('button','Editar','',()=>lista(tipo,i)),el('button','Excluir','apagar',async()=>{
-      if(tudo.some(l=>['lanc','cartao','fixo'].includes(l.tipo)&&[l.categoria,l.conta,l.pessoa,l.cartao].includes(i.id)))return alert('Este cadastro está em uso e não pode ser excluído.');
+      if(tudo.some(l=>['lanc','cartao','fixo'].includes(l.tipo)&&[l.categoria,l.conta,l.pessoa,l.cartao,l.pago?.conta].includes(i.id)))return alert('Este cadastro está em uso e não pode ser excluído.');
       if(confirm(`Excluir "${i.nome}"?`)){await operar('readwrite',s=>s.delete(i.id));lista(tipo)}}));
     return d});
   mostrar(el('button','Voltar','',inicio),el('h1',titulo),form,el('h2','Cadastrados'),
