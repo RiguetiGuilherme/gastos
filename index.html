@@ -103,7 +103,7 @@ async function inicio(){
   const breve=['Backup'].map(n=>{const b=el('button',n+' (em breve)');b.disabled=true;return b});
   mostrar(el('h1','Controle de gastos'),seletorMes(inicio),resumo,aviso,el('h2','Lançamentos'),
     el('button','Lançar gasto','principal',()=>lancar('gasto')),el('button','Lançar receita','principal',()=>lancar('receita')),
-    el('button','Extrato','',()=>extrato()),el('button','Gastos fixos e assinaturas','',()=>fixos()),...breve,
+    el('button','Extrato','',()=>extrato()),el('button','Faturas dos cartões','',()=>faturas()),el('button','Gastos fixos e assinaturas','',()=>fixos()),...breve,
     el('h2','Cadastros'),...Object.keys(TIPOS).map(t=>el('button',TIPOS[t].titulo,'',()=>lista(t))))}
 
 async function lancar(natureza,antigo,voltar=inicio){
@@ -230,6 +230,32 @@ async function lancarFixos(dataEscolhida=hoje()){
     return b});
   mostrar(el('button','Voltar','',fixos),el('h1','Lançar gastos fixos'),rotular('Data do lançamento',data),
     ...(blocos.length?blocos:[el('p','Cadastre um gasto fixo primeiro.')]))}
+
+// ---------- FATURAS ----------
+async function faturas(escolhido){
+  const itens=await todos(),cartoes=itens.filter(i=>i.tipo==='cartao'),nome=id=>itens.find(i=>i.id===id)?.nome;
+  const topo=[el('button','Voltar','',inicio),el('h1','Faturas dos cartões')];
+  if(!cartoes.length)return mostrar(...topo,el('p','Cadastre um cartão primeiro.'));
+  const c=cartoes.find(x=>x.id===escolhido)??cartoes[0];
+  const s=el('select');s.append(...cartoes.map(x=>new Option(x.nome,x.id)));s.value=c.id;s.onchange=()=>faturas(+s.value);
+  const compras=doMes(itens).filter(i=>i.cartao===c.id).sort((a,b)=>a.compra.localeCompare(b.compra)||a.id-b.id);
+  const total=compras.reduce((t,i)=>t+i.valor,0);
+  const [a,m]=mesAtual.split('-').map(Number);
+  const dia=(mes,n)=>{const d=new Date(a,mes,Math.min(n,new Date(a,mes+1,0).getDate()));return `${d.getFullYear()}-${doisDig(d.getMonth()+1)}-${doisDig(d.getDate())}`};
+  const vence=compras[0]?.data??dia(m-1,c.vencimento);
+  const fecha=dia(m-1-(c.vencimento>c.fechamento?0:1),c.fechamento);
+  const situacao=!total?'Sem compras':vence<=hoje()?'Vencida, descontada da conta':hoje()>=fecha?'Fechada, aguardando vencimento':'Aberta';
+  const resumo=el('div','','resumo');
+  const caixa=el('div','Total da fatura','saldo');caixa.style.borderTop='0';caixa.style.paddingTop='0';caixa.append(el('b',reais(total)));
+  resumo.append(caixa,el('div','Fecha em '+dataBR(fecha)),el('div','Vence em '+dataBR(vence)),el('div',situacao));
+  const linhas=compras.map(i=>{
+    const tipo=i.parcelas>1?`Parcela ${i.parcela} de ${i.parcelas}`:i.fixo?'Despesa fixa':'À vista';
+    const d=el('div','','item'),info=el('span',`${dataBR(i.compra)}, ${nome(i.fixo)??nome(i.categoria)}`);
+    info.append(el('br'),el('b',reais(i.valor)),el('br'),el('small',tipo+', '+nome(i.pessoa)));
+    d.append(info,el('button','Editar','',()=>lancar('gasto',i,()=>faturas(c.id))));
+    return d});
+  mostrar(...topo,s,seletorMes(()=>faturas(c.id)),el('p','O mês acima é o do vencimento.'),resumo,el('h2','Compras'),
+    ...(linhas.length?linhas:[el('p','Nenhuma compra nesta fatura.')]))}
 
 async function extrato(filtro=''){
   const itens=await todos(),nome=id=>itens.find(i=>i.id===id)?.nome;
